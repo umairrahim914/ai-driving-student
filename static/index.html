@@ -6,30 +6,45 @@
 <style>
   body { margin:0; background:#1d3b2a; color:#fff; font:16px system-ui,sans-serif; text-align:center; }
   canvas { max-width:100%; display:block; margin:auto; }
+  a { color:#ffd84d; }
 </style>
 </head>
 <body>
-<p>Steer with the left and right arrow keys. Press R to restart.</p>
+<p><a href="/dashboard">Open dashboard</a></p>
+<p>Space: start/pause | R: reset | 1-4: track | D: reverse | M: you or AI | V: change model | S: save your run</p>
 <canvas id="c" width="900" height="600"></canvas>
 <p id="info"></p>
+<p id="data"></p>
 <script>
 const ctx = document.getElementById("c").getContext("2d");
 const info = document.getElementById("info");
+const dataInfo = document.getElementById("data");
 const HALF = 45, SPEED = 2.5, TURN = 0.045, RANGE = 150;
 const ANGLES = [-90, -45, 0, 45, 90].map(d => d * Math.PI / 180);
+const SHAPES = [[330, 210, 0.12, 3], [350, 220, 0.08, 4], [320, 200, 0.18, 2], [340, 215, 0.07, 5]];
+const MODELS = ["epoch_0", "epoch_5", "best"];
 
-// centre line of the track
-const track = [];
-for (let i = 0; i < 240; i++) {
-  const a = i / 240 * Math.PI * 2, k = 1 + 0.12 * Math.sin(3 * a);
-  track.push([450 + 330 * k * Math.cos(a), 300 + 210 * k * Math.sin(a)]);
+let trackId = 0, reverse = false, ai = false, modelId = 2;
+let track, car, rows, running, steer, run = 0, waiting = false, keys = {};
+
+function buildTrack() {
+  const [rx, ry, wobble, bends] = SHAPES[trackId];
+  track = [];
+  for (let i = 0; i < 240; i++) {
+    const a = i / 240 * Math.PI * 2, k = 1 + wobble * Math.sin(bends * a);
+    track.push([450 + rx * k * Math.cos(a), 300 + ry * k * Math.sin(a)]);
+  }
+  if (reverse) track.reverse();
 }
 const onRoad = (x, y) => track.some(([px, py]) => (px - x) ** 2 + (py - y) ** 2 < HALF * HALF);
 
-let car, keys = {};
 function reset() {
   const [a, b] = track;
   car = { x: a[0], y: a[1], h: Math.atan2(b[1] - a[1], b[0] - a[0]), crashed: false, frames: 0 };
+  rows = [];
+  running = false;
+  steer = 0;
+  run++;
 }
 function sense() {
   return ANGLES.map(offset => {
@@ -39,17 +54,60 @@ function sense() {
     return Math.min(d, RANGE);
   });
 }
-// -1 = left, 0 = straight, 1 = right
 const action = () => (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
 
+async function askModel() {
+  if (waiting) return;
+  waiting = true;
+  const myRun = run;
+  try {
+    const res = await fetch("/predict", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: MODELS[modelId], sensors: sense() })
+    });
+    if (!res.ok) throw new Error(res.status);
+    const out = await res.json();
+    if (myRun === run) steer = out.steer;
+  } catch (err) {
+    running = false;
+    dataInfo.textContent = "AI failed. Check the terminal and the models folder.";
+  }
+  waiting = false;
+}
+
 function step() {
-  if (car.crashed) return;
-  car.h += action() * TURN;
+  if (!running || car.crashed) return;
+  if (car.frames % 4 === 0) {
+    if (ai) askModel();
+    else rows.push([...sense(), action()]);
+  }
+  car.h += (ai ? steer : action()) * TURN;
   car.x += Math.cos(car.h) * SPEED;
   car.y += Math.sin(car.h) * SPEED;
   car.frames++;
   car.crashed = !onRoad(car.x, car.y);
 }
+
+function showStats(s) {
+  dataInfo.textContent =
+    `Saved data: ${s.rows} rows (left ${s.left}, straight ${s.straight}, right ${s.right})`;
+}
+async function save() {
+  if (ai) return;
+  const data = car.crashed ? rows.slice(0, -15) : rows.slice();
+  const id = trackId;
+  reset();
+  if (!data.length) return;
+  const res = await fetch("/save", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ track: id, rows: data })
+  });
+  if (res.ok) showStats(await res.json());
+  else dataInfo.textContent = "Save failed.";
+}
+
 function draw() {
   ctx.clearRect(0, 0, 900, 600);
   ctx.beginPath();
@@ -60,10 +118,9 @@ function draw() {
   ctx.lineWidth = HALF * 2;
   ctx.stroke();
 
-  const s = sense();
   ctx.strokeStyle = "#ffd84d";
   ctx.lineWidth = 1;
-  s.forEach((d, i) => {
+  sense().forEach((d, i) => {
     ctx.beginPath();
     ctx.moveTo(car.x, car.y);
     ctx.lineTo(car.x + Math.cos(car.h + ANGLES[i]) * d, car.y + Math.sin(car.h + ANGLES[i]) * d);
@@ -76,14 +133,23 @@ function draw() {
   ctx.fillRect(-10, -6, 20, 12);
   ctx.restore();
 
-  info.textContent = `Sensors: ${s.join(", ")} | Time: ${(car.frames / 60).toFixed(1)}s` +
-    (car.crashed ? " | Crashed. Press R." : "");
+  const who = ai ? `AI (${MODELS[modelId]}), steering ${steer.toFixed(2)}` : "You";
+  const state = car.crashed ? "Crashed" : running ? "Driving" : "Press Space";
+  info.textContent = `Track ${trackId + 1}${reverse ? " (reversed)" : ""} | ${who} | ${state} | ${(car.frames / 60).toFixed(1)}s`;
 }
 
 addEventListener("keydown", e => {
-  if (e.key.startsWith("Arrow")) e.preventDefault();
-  if (e.key.toLowerCase() === "r") reset();
+  const key = e.key.toLowerCase();
+  if (e.key.startsWith("Arrow") || key === " ") e.preventDefault();
   keys[e.key] = true;
+  if (e.repeat) return;
+  if (key === " ") running = !running;
+  if (key === "r") reset();
+  if (key === "s") save();
+  if (["1", "2", "3", "4"].includes(key)) { trackId = key - 1; buildTrack(); reset(); }
+  if (key === "d") { reverse = !reverse; buildTrack(); reset(); }
+  if (key === "m") { ai = !ai; reset(); }
+  if (key === "v") { modelId = (modelId + 1) % MODELS.length; reset(); }
 });
 addEventListener("keyup", e => keys[e.key] = false);
 
@@ -95,7 +161,9 @@ function loop(now) {
   draw();
   requestAnimationFrame(loop);
 }
+buildTrack();
 reset();
+fetch("/stats").then(r => r.json()).then(showStats);
 requestAnimationFrame(loop);
 </script>
 </body>

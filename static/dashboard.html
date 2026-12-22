@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AI Driving Student: Dashboard</title>
+<style>
+  body { margin:0 auto; max-width:900px; padding:16px; background:#1d3b2a; color:#fff; font:16px/1.5 system-ui,sans-serif; }
+  a { color:#ffd84d; }
+  button { padding:8px 16px; margin-right:6px; cursor:pointer; }
+  canvas, img { max-width:100%; background:#fff; }
+  pre { background:#12261b; padding:12px; overflow:auto; max-height:320px; }
+  td { border:1px solid #6a8f78; padding:4px 10px; }
+</style>
+</head>
+<body>
+<h1>AI Driving Student</h1>
+<p>
+  <button onclick="show('home')">Overview</button>
+  <button onclick="show('data')">Dataset</button>
+  <button onclick="show('train')">Training</button>
+  <button onclick="show('results')">Results</button>
+  <a href="/">Drive and AI demo</a>
+</p>
+
+<section id="home">
+  <h2>How it works</h2>
+  <p>A neural network learns to steer by copying a human driver (supervised imitation learning).</p>
+  <ol>
+    <li>You drive and the game records five distance sensors and your steering.</li>
+    <li>A PyTorch network trains on that data, starting from random weights.</li>
+    <li>The saved model steers the car.</li>
+  </ol>
+  <h3>Limitations and ethics</h3>
+  <p>It copies the driver's mistakes and habits. The data comes from one game and few runs,
+     right turns are underrepresented, and it must not be used to drive a real vehicle.</p>
+</section>
+
+<section id="data" hidden>
+  <h2>Dataset</h2>
+  <p id="counts"></p>
+  <table id="sample"></table>
+</section>
+
+<section id="train" hidden>
+  <h2>Training</h2>
+  <button onclick="train()">Train the model</button>
+  <p>Validation loss (orange) and training loss (blue), every 5 epochs.</p>
+  <canvas id="chart" width="800" height="300"></canvas>
+  <pre id="log">No training run yet.</pre>
+</section>
+
+<section id="results" hidden>
+  <h2>Results</h2>
+  <pre id="report">Train the model to see results.</pre>
+  <img id="curves" alt="Loss and error curves">
+  <img id="confusion" alt="Confusion matrix">
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+
+function show(name) {
+  document.querySelectorAll("section").forEach(s => s.hidden = s.id !== name);
+  if (name === "data") loadData();
+  if (name === "results") {
+    $("curves").src = "/image/curves?" + Date.now();
+    $("confusion").src = "/image/confusion?" + Date.now();
+  }
+}
+
+async function loadData() {
+  const s = await (await fetch("/stats")).json();
+  $("counts").textContent = `${s.rows} rows: left ${s.left}, straight ${s.straight}, right ${s.right}`;
+  const rows = await (await fetch("/sample")).json();
+  $("sample").innerHTML = rows.map(r => "<tr>" + r.map(c => `<td>${c}</td>`).join("") + "</tr>").join("");
+}
+
+async function train() {
+  const res = await fetch("/train", { method: "POST" });
+  if (!res.ok) $("log").textContent = "Record data first.";
+}
+
+function drawChart(text) {
+  const points = [...text.matchAll(/epoch (\d+) \| train loss ([\d.]+).*?val loss ([\d.]+)/g)];
+  const c = $("chart").getContext("2d");
+  c.clearRect(0, 0, 800, 300);
+  if (!points.length) return;
+  const max = Math.max(...points.flatMap(p => [+p[2], +p[3]]));
+  [[2, "#1f77b4"], [3, "#ff7f0e"]].forEach(([i, color]) => {
+    c.beginPath();
+    points.forEach(p => c.lineTo(20 + p[1] * 7.6, 280 - p[i] / max * 260));
+    c.strokeStyle = color;
+    c.lineWidth = 3;
+    c.stroke();
+  });
+}
+
+setInterval(async () => {
+  const text = await (await fetch("/training")).text();
+  if (!text) return;
+  $("log").textContent = text;
+  drawChart(text);
+  const start = text.indexOf("Error, always");
+  if (start >= 0) $("report").textContent = text.slice(start);
+}, 1000);
+</script>
+</body>
+</html>

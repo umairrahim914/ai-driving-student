@@ -1,2 +1,6 @@
 fastapi
 uvicorn[standard]
+torch
+pandas
+matplotlib
+scikit-learn
