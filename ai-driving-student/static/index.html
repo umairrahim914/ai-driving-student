@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AI Driving Student</title>
+<style>
+  body { margin:0; background:#1d3b2a; color:#fff; font:16px system-ui,sans-serif; text-align:center; }
+  canvas { max-width:100%; display:block; margin:auto; }
+</style>
+</head>
+<body>
+<p>Steer with the left and right arrow keys. Press R to restart.</p>
+<canvas id="c" width="900" height="600"></canvas>
+<p id="info"></p>
+<script>
+const ctx = document.getElementById("c").getContext("2d");
+const info = document.getElementById("info");
+const HALF = 45, SPEED = 2.5, TURN = 0.045, RANGE = 150;
+const ANGLES = [-90, -45, 0, 45, 90].map(d => d * Math.PI / 180);
+
+// centre line of the track
+const track = [];
+for (let i = 0; i < 240; i++) {
+  const a = i / 240 * Math.PI * 2, k = 1 + 0.12 * Math.sin(3 * a);
+  track.push([450 + 330 * k * Math.cos(a), 300 + 210 * k * Math.sin(a)]);
+}
+const onRoad = (x, y) => track.some(([px, py]) => (px - x) ** 2 + (py - y) ** 2 < HALF * HALF);
+
+let car, keys = {};
+function reset() {
+  const [a, b] = track;
+  car = { x: a[0], y: a[1], h: Math.atan2(b[1] - a[1], b[0] - a[0]), crashed: false, frames: 0 };
+}
+function sense() {
+  return ANGLES.map(offset => {
+    let d = 0;
+    while (d < RANGE && onRoad(car.x + Math.cos(car.h + offset) * d,
+                               car.y + Math.sin(car.h + offset) * d)) d += 4;
+    return Math.min(d, RANGE);
+  });
+}
+// -1 = left, 0 = straight, 1 = right
+const action = () => (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
+
+function step() {
+  if (car.crashed) return;
+  car.h += action() * TURN;
+  car.x += Math.cos(car.h) * SPEED;
+  car.y += Math.sin(car.h) * SPEED;
+  car.frames++;
+  car.crashed = !onRoad(car.x, car.y);
+}
+function draw() {
+  ctx.clearRect(0, 0, 900, 600);
+  ctx.beginPath();
+  track.forEach(([x, y]) => ctx.lineTo(x, y));
+  ctx.closePath();
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#4a4e57";
+  ctx.lineWidth = HALF * 2;
+  ctx.stroke();
+
+  const s = sense();
+  ctx.strokeStyle = "#ffd84d";
+  ctx.lineWidth = 1;
+  s.forEach((d, i) => {
+    ctx.beginPath();
+    ctx.moveTo(car.x, car.y);
+    ctx.lineTo(car.x + Math.cos(car.h + ANGLES[i]) * d, car.y + Math.sin(car.h + ANGLES[i]) * d);
+    ctx.stroke();
+  });
+  ctx.save();
+  ctx.translate(car.x, car.y);
+  ctx.rotate(car.h);
+  ctx.fillStyle = car.crashed ? "#ff5a5a" : "#4db5ff";
+  ctx.fillRect(-10, -6, 20, 12);
+  ctx.restore();
+
+  info.textContent = `Sensors: ${s.join(", ")} | Time: ${(car.frames / 60).toFixed(1)}s` +
+    (car.crashed ? " | Crashed. Press R." : "");
+}
+
+addEventListener("keydown", e => {
+  if (e.key.startsWith("Arrow")) e.preventDefault();
+  if (e.key.toLowerCase() === "r") reset();
+  keys[e.key] = true;
+});
+addEventListener("keyup", e => keys[e.key] = false);
+
+let last = performance.now(), acc = 0;
+function loop(now) {
+  acc += Math.min(now - last, 100);
+  last = now;
+  while (acc >= 1000 / 60) { step(); acc -= 1000 / 60; }
+  draw();
+  requestAnimationFrame(loop);
+}
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
